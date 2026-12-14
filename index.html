@@ -1411,7 +1411,17 @@ function createEmptyState(dark = true, uiLang = 'ru') {
 function loadState() {
   const existing = safeParse(localStorage.getItem(STORAGE_KEY), null);
   if (existing && typeof existing === 'object') {
-    return { ...createEmptyState(false, 'ru'), ...existing };
+    const merged = { ...createEmptyState(false, 'ru'), ...existing };
+    if (!Array.isArray(merged.languages) || !merged.languages.length) {
+      merged.languages = [...DEFAULT_LANGS];
+    }
+    if (!merged.activeLanguage || !merged.languages.some(l => l.code === merged.activeLanguage)) {
+      merged.activeLanguage = merged.languages[0].code;
+    }
+    if (!Array.isArray(merged.cards)) {
+      merged.cards = [];
+    }
+    return merged;
   }
   return createEmptyState(false, 'ru');
 }
@@ -1420,6 +1430,7 @@ let db = loadState();
 
 function saveDb() {
   try {
+    normalizeCardsLanguage();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
   } catch {
     showToast(t().toast.storageErr);
@@ -2239,10 +2250,40 @@ function syncLanguageSelects() {
     : tr.addCardLangHintDefault;
 }
 
+
+function resolveLanguageCode(rawLang) {
+  const langs = getLanguagesList();
+  if (!langs.length) return '';
+  const cleaned = String(rawLang || '').trim();
+  if (!cleaned) return getActiveLanguageCode();
+  const exact = langs.find(l => l.code === cleaned || l.name === cleaned);
+  if (exact) return exact.code;
+  const lower = cleaned.toLowerCase();
+  const ci = langs.find(l => l.code.toLowerCase() === lower || l.name.toLowerCase() === lower);
+  return ci ? ci.code : cleaned;
+}
+
+function normalizeCardsLanguage() {
+  if (!Array.isArray(db.cards)) {
+    db.cards = [];
+    return;
+  }
+  const fallbackLang = getActiveLanguageCode();
+  db.cards.forEach(card => {
+    if (!card || typeof card !== 'object') return;
+    if (!card.lang || !String(card.lang).trim()) {
+      card.lang = fallbackLang;
+    } else {
+      card.lang = resolveLanguageCode(card.lang);
+    }
+  });
+}
+
 function getFilteredCards() {
+  normalizeCardsLanguage();
   const activeLang = getActiveLanguageCode();
   if (!activeLang) return [];
-  return db.cards.filter(c => c.lang === activeLang);
+  return db.cards.filter(c => resolveLanguageCode(c.lang) === activeLang);
 }
 
 function getDueCards() {
@@ -2336,7 +2377,10 @@ document.getElementById('addCardForm').addEventListener('submit', e => {
     showToast(tr.toast.needLang);
     return;
   }
-  const langVal = document.getElementById('newCardLang').value || getActiveLanguageCode();
+  const activeCode = getActiveLanguageCode();
+  const selectedLang = document.getElementById('newCardLang').value;
+  const targetLangObj = langs.find(l => l.code === selectedLang) || langs.find(l => l.code === activeCode) || langs[0];
+  const langVal = targetLangObj.code;
   db.activeLanguage = langVal;
   db.cards.unshift({
     id: 'c_' + Date.now(),
@@ -2357,7 +2401,7 @@ document.getElementById('addCardForm').addEventListener('submit', e => {
   saveDb();
   renderLanguages();
   renderDashboard();
-  showToast(tr.toast.cardAdded(langVal));
+  showToast(tr.toast.cardAdded(targetLangObj.name));
 });
 
 function renderLanguages() {
