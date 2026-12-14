@@ -2754,8 +2754,9 @@ document.querySelectorAll('.ap-btn').forEach(b => {
 function renderAnalytics() {
   const tr = t();
   const days = db.analyticsDays || 7;
+  const endIso = todayISO();
   const startIso = addDaysISO(-(days - 1));
-  const sessionsInWindow = db.studySessions.filter(s => s.date >= startIso);
+  const sessionsInWindow = db.studySessions.filter(s => s.date && s.date >= startIso && s.date <= endIso);
   const byDay = {}; const byCat = {};
   sessionsInWindow.forEach(s => {
     byDay[s.date] = (byDay[s.date] || 0) + (Number(s.minutes) || 0);
@@ -2788,33 +2789,36 @@ function renderAnalytics() {
   });
   document.getElementById('chartHabits').innerHTML = habitRows.length ? habitRows.join('') : `<div class="muted">${esc(tr.habitsEmpty)}</div>`;
 
+  const [curYStr, curMStr] = endIso.split('-');
+  const curYear = Number(curYStr);
+  const curMonth = Number(curMStr); // 1..12
+  const curPrefix = `${curYear}-${String(curMonth).padStart(2, '0')}`;
+  const prevYear = curMonth === 1 ? curYear - 1 : curYear;
+  const prevMonth = curMonth === 1 ? 12 : curMonth - 1;
+  const prevPrefix = `${prevYear}-${String(prevMonth).padStart(2, '0')}`;
 
-  const curPrefix = todayISO().slice(0, 7);
-  const prevDate = new Date(); prevDate.setMonth(prevDate.getMonth() - 1);
-  const prevPrefix = prevDate.toISOString().slice(0, 7);
-  const curMin = db.studySessions.filter(s => (s.date || '').startsWith(curPrefix)).reduce((a, b) => a + (Number(b.minutes) || 0), 0);
-  const prevMin = db.studySessions.filter(s => (s.date || '').startsWith(prevPrefix)).reduce((a, b) => a + (Number(b.minutes) || 0), 0);
+  const curMin = db.studySessions.filter(s => s.date && s.date <= endIso && s.date.startsWith(curPrefix)).reduce((a, b) => a + (Number(b.minutes) || 0), 0);
+  const prevMin = db.studySessions.filter(s => s.date && s.date <= endIso && s.date.startsWith(prevPrefix)).reduce((a, b) => a + (Number(b.minutes) || 0), 0);
   const diffMin = curMin - prevMin;
   document.getElementById('monthlyReportBox').innerHTML = `
     <div><strong>${curPrefix}:</strong> ${curMin} ${tr.minShort}</div>
     <div class="muted">${prevPrefix}: ${prevMin} ${tr.minShort} (${diffMin >= 0 ? '+' : ''}${diffMin} ${tr.minShort})</div>
-    <div class="muted" style="margin-top:4px;">${db.cards.length} • ${db.journal.length}</div>
+    <div class="muted" style="margin-top:4px;">${esc(tr.kpi.due)}: ${db.cards.length} • ${esc(tr.nav.journal)}: ${db.journal.length}</div>
   `;
 
-  const maxSession = db.studySessions.reduce((m, s) => Math.max(m, Number(s.minutes) || 0), 0);
-  const allDaysMins = {};
-  db.studySessions.forEach(s => { allDaysMins[s.date] = (allDaysMins[s.date] || 0) + (Number(s.minutes) || 0); });
-  const bestDayEntry = Object.entries(allDaysMins).sort((a, b) => b[1] - a[1])[0];
+  const maxSession = sessionsInWindow.reduce((m, s) => Math.max(m, Number(s.minutes) || 0), 0);
+  const bestDayEntry = Object.entries(byDay).sort((a, b) => b[1] - a[1])[0];
   document.getElementById('recordsBox').innerHTML = `
     <div class="row-item"><span>🔥 ${esc(tr.kpi.streak)}</span><strong>${calcStreak()} ${tr.daysShort}</strong></div>
-    <div class="row-item"><span>📚 ${esc(tr.kpi.study)} (max)</span><strong>${maxSession} ${tr.minShort}</strong></div>
-    <div class="row-item"><span>⚡ ${esc(tr.kpi.study)} / ${esc(tr.hDay)}</span><strong>${bestDayEntry ? `${bestDayEntry[1]} ${tr.minShort} (${fmtRu(bestDayEntry[0])})` : `0 ${tr.minShort}`}</strong></div>
+    <div class="row-item"><span>📚 ${esc(tr.kpi.study)} (max, ${days} ${tr.daysShort})</span><strong>${maxSession} ${tr.minShort}</strong></div>
+    <div class="row-item"><span>⚡ ${esc(tr.kpi.study)} / ${esc(tr.hDay)} (${days} ${tr.daysShort})</span><strong>${bestDayEntry ? `${bestDayEntry[1]} ${tr.minShort} (${fmtRu(bestDayEntry[0])})` : `0 ${tr.minShort}`}</strong></div>
   `;
 
-  const weekKey = addDaysISO(-(new Date().getDay()));
-  const wMin = db.studySessions.filter(s => s.date >= weekKey).reduce((a, b) => a + (Number(b.minutes) || 0), 0);
+  const mondayOffset = -((new Date().getDay() + 6) % 7);
+  const weekKey = addDaysISO(mondayOffset);
+  const wMin = db.studySessions.filter(s => s.date && s.date >= weekKey && s.date <= endIso).reduce((a, b) => a + (Number(b.minutes) || 0), 0);
   const openTasks = 0;
-  document.getElementById('weeklyReviewSummary').textContent = `${fmtRu(weekKey)}: ${wMin} ${tr.minShort} • ${openTasks}`;
+  document.getElementById('weeklyReviewSummary').textContent = `${fmtRu(weekKey)} – ${fmtRu(endIso)}: ${wMin} ${tr.minShort} • ${openTasks}`;
   document.getElementById('weeklyReviewNotes').value = db.weeklyReviews[weekKey] || '';
   document.getElementById('saveReviewBtn').onclick = () => {
     db.weeklyReviews[weekKey] = document.getElementById('weeklyReviewNotes').value;
@@ -2853,33 +2857,74 @@ document.getElementById('importBtn').addEventListener('click', () => {
         db = { ...base, ...payload };
       } else {
         if (Array.isArray(payload.languages)) {
-          const knownCodes = new Set((db.languages || []).map(l => l.code));
+          if (!Array.isArray(db.languages)) db.languages = [];
           payload.languages.forEach(l => {
-            if (l && l.code && !knownCodes.has(l.code)) {
+            if (!l || !l.code) return;
+            const idx = db.languages.findIndex(x => x.code === l.code);
+            if (idx === -1) {
               db.languages.push(l);
-              knownCodes.add(l.code);
+            } else {
+              db.languages[idx] = { ...db.languages[idx], ...l };
             }
           });
         }
         ['journal', 'cards', 'tasks', 'goals', 'habits', 'studySessions'].forEach(k => {
           if (Array.isArray(payload[k])) {
-            const ids = new Set((db[k] || []).map(x => x.id));
+            if (!Array.isArray(db[k])) db[k] = [];
+            const idToIdx = new Map();
+            db[k].forEach((x, i) => { if (x && x.id) idToIdx.set(x.id, i); });
             payload[k].forEach(item => {
-              if (!item || (item.id && ids.has(item.id))) return;
-              if (k === 'cards') {
-                const sanitized = sanitizeStoredCard(item, db.languages);
-                if (sanitized) db.cards.push(sanitized);
+              if (!item || typeof item !== 'object') return;
+              const prepared = k === 'cards' ? sanitizeStoredCard(item, db.languages) : item;
+              if (!prepared) return;
+              if (prepared.id && idToIdx.has(prepared.id)) {
+                const existingIdx = idToIdx.get(prepared.id);
+                db[k][existingIdx] = { ...db[k][existingIdx], ...prepared };
               } else {
-                db[k].push(item);
+                db[k].push(prepared);
+                if (prepared.id) idToIdx.set(prepared.id, db[k].length - 1);
               }
             });
           }
         });
-        ['focusByDate', 'habitLogs', 'weeklyReviews'].forEach(objKey => {
-          if (payload[objKey] && typeof payload[objKey] === 'object') {
-            db[objKey] = { ...(db[objKey] || {}), ...payload[objKey] };
-          }
-        });
+        if (payload.focusByDate && typeof payload.focusByDate === 'object') {
+          db.focusByDate = db.focusByDate || {};
+          Object.entries(payload.focusByDate).forEach(([dKey, arr]) => {
+            if (!Array.isArray(arr)) return;
+            const curArr = Array.isArray(db.focusByDate[dKey]) ? db.focusByDate[dKey] : [];
+            const seenIds = new Set(curArr.map(x => x && x.id).filter(Boolean));
+            arr.forEach(entry => {
+              if (!entry || typeof entry !== 'object') return;
+              if (entry.id && seenIds.has(entry.id)) {
+                const i = curArr.findIndex(x => x.id === entry.id);
+                if (i !== -1) curArr[i] = { ...curArr[i], ...entry };
+              } else {
+                curArr.push(entry);
+                if (entry.id) seenIds.add(entry.id);
+              }
+            });
+            db.focusByDate[dKey] = curArr.slice(0, 3);
+          });
+        }
+        if (payload.habitLogs && typeof payload.habitLogs === 'object') {
+          db.habitLogs = db.habitLogs || {};
+          Object.entries(payload.habitLogs).forEach(([dKey, dayMap]) => {
+            if (!dayMap || typeof dayMap !== 'object') return;
+            db.habitLogs[dKey] = { ...(db.habitLogs[dKey] || {}), ...dayMap };
+          });
+        }
+        if (payload.weeklyReviews && typeof payload.weeklyReviews === 'object') {
+          db.weeklyReviews = db.weeklyReviews || {};
+          Object.entries(payload.weeklyReviews).forEach(([wKey, val]) => {
+            const existing = db.weeklyReviews[wKey] || '';
+            const incoming = String(val || '');
+            if (!existing) {
+              db.weeklyReviews[wKey] = incoming;
+            } else if (incoming && incoming !== existing && !existing.includes(incoming)) {
+              db.weeklyReviews[wKey] = `${existing}\n---\n${incoming}`;
+            }
+          });
+        }
       }
       saveDb(); renderAll(); showToast(tr.toast.imported);
     } catch (err) {
