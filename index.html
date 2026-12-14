@@ -1408,18 +1408,55 @@ function createEmptyState(dark = true, uiLang = 'ru') {
   };
 }
 
+function sanitizeStoredCard(card, languagesList) {
+  if (!card || typeof card !== 'object') return null;
+  const rawLang = String(card.lang || card.language || card.dictLang || card.dictionary || '').trim();
+  let resolvedLang = rawLang;
+  if (rawLang && Array.isArray(languagesList) && languagesList.length) {
+    const exact = languagesList.find(l => l.code === rawLang || l.name === rawLang);
+    if (exact) {
+      resolvedLang = exact.code;
+    } else {
+      const lower = rawLang.toLowerCase();
+      const ci = languagesList.find(l => String(l.code).toLowerCase() === lower || String(l.name).toLowerCase() === lower);
+      if (ci) resolvedLang = ci.code;
+    }
+  }
+  return {
+    ...card,
+    id: card.id || ('c_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+    word: String(card.word ?? '').trim(),
+    trans: String(card.trans ?? '').trim(),
+    lang: resolvedLang,
+    ipa: String(card.ipa ?? '').trim(),
+    example: String(card.example ?? '').trim(),
+    interval: Number(card.interval) || 0,
+    reps: Number(card.reps) || 0,
+    nextReview: card.nextReview || todayISO()
+  };
+}
+
 function loadState() {
   const existing = safeParse(localStorage.getItem(STORAGE_KEY), null);
   if (existing && typeof existing === 'object') {
-    const merged = { ...createEmptyState(false, 'ru'), ...existing };
+    const base = createEmptyState(false, 'ru');
+    const merged = { ...base, ...existing };
     if (!Array.isArray(merged.languages) || !merged.languages.length) {
       merged.languages = [...DEFAULT_LANGS];
     }
-    if (!merged.activeLanguage || !merged.languages.some(l => l.code === merged.activeLanguage)) {
+    const rawActive = typeof existing.activeLanguage === 'string' ? existing.activeLanguage.trim() : '';
+    const matchedActive = merged.languages.find(l => l.code === rawActive || l.name === rawActive);
+    if (matchedActive) {
+      merged.activeLanguage = matchedActive.code;
+    } else if (!rawActive || !merged.languages.some(l => l.code === merged.activeLanguage)) {
       merged.activeLanguage = merged.languages[0].code;
     }
     if (!Array.isArray(merged.cards)) {
       merged.cards = [];
+    } else {
+      merged.cards = merged.cards
+        .map(c => sanitizeStoredCard(c, merged.languages))
+        .filter(Boolean);
     }
     return merged;
   }
@@ -1431,6 +1468,12 @@ let db = loadState();
 function saveDb() {
   try {
     normalizeCardsLanguage();
+    if (!Array.isArray(db.languages) || !db.languages.length) {
+      db.languages = [...DEFAULT_LANGS];
+    }
+    if (!db.activeLanguage || !db.languages.some(l => l.code === db.activeLanguage)) {
+      db.activeLanguage = db.languages[0].code;
+    }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
   } catch {
     showToast(t().toast.storageErr);
@@ -2215,6 +2258,16 @@ function setActiveLanguageCode(code) {
   const langs = getLanguagesList();
   if (langs.some(l => l.code === code)) {
     db.activeLanguage = code;
+    const cSel = document.getElementById('newCardLang');
+    const fSel = document.getElementById('langSelectFilter');
+    if (cSel) {
+      cSel.value = code;
+      [...cSel.options].forEach(opt => { opt.selected = (opt.value === code); });
+    }
+    if (fSel) {
+      fSel.value = code;
+      [...fSel.options].forEach(opt => { opt.selected = (opt.value === code); });
+    }
     fcFlipped = false;
     saveDb();
     renderLanguages();
@@ -2238,13 +2291,14 @@ function syncLanguageSelects() {
   const opts = langs.map(l => `<option value="${esc(l.code)}">${esc(formatLangWithFlag(l.name))}</option>`).join('');
   fSel.innerHTML = opts;
   fSel.value = activeCode;
+  [...fSel.options].forEach(opt => { opt.selected = (opt.value === activeCode); });
 
+  const resolvedCardCode = langs.some(l => l.code === activeCode) ? activeCode : langs[0].code;
   cSel.innerHTML = opts;
-  if (!cSel.value || !langs.some(l => l.code === cSel.value)) {
-    cSel.value = activeCode;
-  }
+  cSel.value = resolvedCardCode;
+  [...cSel.options].forEach(opt => { opt.selected = (opt.value === resolvedCardCode); });
 
-  const targetLangObj = langs.find(l => l.code === cSel.value) || langs.find(l => l.code === activeCode);
+  const targetLangObj = langs.find(l => l.code === resolvedCardCode) || langs[0];
   document.getElementById('addCardLangHint').textContent = targetLangObj
     ? tr.addCardLangHint(formatLangWithFlag(targetLangObj.name))
     : tr.addCardLangHintDefault;
@@ -2253,13 +2307,13 @@ function syncLanguageSelects() {
 
 function resolveLanguageCode(rawLang) {
   const langs = getLanguagesList();
-  if (!langs.length) return '';
   const cleaned = String(rawLang || '').trim();
-  if (!cleaned) return getActiveLanguageCode();
+  if (!cleaned) return '';
+  if (!langs.length) return cleaned;
   const exact = langs.find(l => l.code === cleaned || l.name === cleaned);
   if (exact) return exact.code;
   const lower = cleaned.toLowerCase();
-  const ci = langs.find(l => l.code.toLowerCase() === lower || l.name.toLowerCase() === lower);
+  const ci = langs.find(l => String(l.code).toLowerCase() === lower || String(l.name).toLowerCase() === lower);
   return ci ? ci.code : cleaned;
 }
 
@@ -2268,22 +2322,31 @@ function normalizeCardsLanguage() {
     db.cards = [];
     return;
   }
-  const fallbackLang = getActiveLanguageCode();
-  db.cards.forEach(card => {
-    if (!card || typeof card !== 'object') return;
-    if (!card.lang || !String(card.lang).trim()) {
-      card.lang = fallbackLang;
-    } else {
-      card.lang = resolveLanguageCode(card.lang);
-    }
-  });
+  const langs = getLanguagesList();
+  db.cards = db.cards
+    .map(card => {
+      if (!card || typeof card !== 'object') return null;
+      const explicitLang = String(card.lang || card.language || card.dictLang || card.dictionary || '').trim();
+      const resolved = explicitLang ? resolveLanguageCode(explicitLang) : '';
+      return {
+        ...card,
+        lang: resolved || (langs[0] ? langs[0].code : '')
+      };
+    })
+    .filter(Boolean);
+}
+
+function getCardLanguageCode(card) {
+  if (!card || typeof card !== 'object') return '';
+  const raw = String(card.lang || card.language || card.dictLang || card.dictionary || '').trim();
+  return raw ? resolveLanguageCode(raw) : '';
 }
 
 function getFilteredCards() {
   normalizeCardsLanguage();
   const activeLang = getActiveLanguageCode();
   if (!activeLang) return [];
-  return db.cards.filter(c => resolveLanguageCode(c.lang) === activeLang);
+  return db.cards.filter(c => getCardLanguageCode(c) === activeLang);
 }
 
 function getDueCards() {
@@ -2363,6 +2426,11 @@ document.getElementById('addLangForm').addEventListener('submit', e => {
   }
 
   inp.value = '';
+  const cSelAfterLang = document.getElementById('newCardLang');
+  if (cSelAfterLang) {
+    cSelAfterLang.dataset.userSelected = '0';
+    cSelAfterLang.value = db.activeLanguage;
+  }
   fcFlipped = false;
   saveDb();
   renderLanguages();
@@ -2378,12 +2446,17 @@ document.getElementById('addCardForm').addEventListener('submit', e => {
     return;
   }
   const activeCode = getActiveLanguageCode();
-  const selectedLang = document.getElementById('newCardLang').value;
-  const targetLangObj = langs.find(l => l.code === selectedLang) || langs.find(l => l.code === activeCode) || langs[0];
+  const selectEl = document.getElementById('newCardLang');
+  const rawSelected = selectEl ? String(selectEl.value || '').trim() : '';
+  const selectedLang = rawSelected || activeCode;
+  const targetLangObj = langs.find(l => l.code === selectedLang || l.name === selectedLang)
+    || langs.find(l => l.code === activeCode)
+    || langs[0];
   const langVal = targetLangObj.code;
   db.activeLanguage = langVal;
-  db.cards.unshift({
-    id: 'c_' + Date.now(),
+
+  const newCard = {
+    id: 'c_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
     word: document.getElementById('newCardWord').value.trim(),
     trans: document.getElementById('newCardTrans').value.trim(),
     lang: langVal,
@@ -2392,13 +2465,19 @@ document.getElementById('addCardForm').addEventListener('submit', e => {
     interval: 0,
     reps: 0,
     nextReview: todayISO()
-  });
+  };
+
+  if (!Array.isArray(db.cards)) db.cards = [];
+  db.cards.unshift(newCard);
+
   document.getElementById('newCardWord').value = '';
   document.getElementById('newCardTrans').value = '';
   document.getElementById('newCardIpa').value = '';
   document.getElementById('newCardEx').value = '';
   fcFlipped = false;
+
   saveDb();
+  if (selectEl) selectEl.value = langVal;
   renderLanguages();
   renderDashboard();
   showToast(tr.toast.cardAdded(targetLangObj.name));
@@ -2446,7 +2525,7 @@ function renderLanguages() {
   ldWrap.innerHTML = langs.length ? '' : `<div class="muted">${esc(tr.toast.needLang)}</div>`;
 
   langs.forEach(l => {
-    const lCards = db.cards.filter(c => c.lang === l.code);
+    const lCards = db.cards.filter(c => getCardLanguageCode(c) === l.code);
     const lDue = lCards.filter(c => (c.nextReview || todayISO()) <= todayISO()).length;
     const isSelected = l.code === activeCode;
 
@@ -2512,7 +2591,7 @@ function renderLanguages() {
     row.querySelector('.del-lang-btn').addEventListener('click', () => {
       if (!confirm(tr.toast.confirmDeleteLang(l.name, lCards.length))) return;
       db.languages = db.languages.filter(x => x.code !== l.code);
-      db.cards = db.cards.filter(c => c.lang !== l.code);
+      db.cards = db.cards.filter(c => getCardLanguageCode(c) !== l.code);
       if (db.activeLanguage === l.code) {
         db.activeLanguage = db.languages[0] ? db.languages[0].code : '';
       }
@@ -2590,14 +2669,15 @@ document.getElementById('fcSpeakBtn').addEventListener('click', () => {
 document.getElementById('rateAgainBtn').addEventListener('click', () => applyFlashcardRating('again'));
 document.getElementById('rateHardBtn').addEventListener('click', () => applyFlashcardRating('hard'));
 document.getElementById('rateGoodBtn').addEventListener('click', () => applyFlashcardRating('good'));
-document.getElementById('langSelectFilter').addEventListener('change', e => {
-  setActiveLanguageCode(e.target.value);
-});
-document.getElementById('newCardLang').addEventListener('change', e => {
-  if (e.target.value) {
-    setActiveLanguageCode(e.target.value);
-  }
-});
+function applyLanguageSwitch(val) {
+  const cleaned = String(val || '').trim();
+  if (!cleaned) return;
+  setActiveLanguageCode(cleaned);
+}
+document.getElementById('langSelectFilter').addEventListener('change', e => applyLanguageSwitch(e.target.value));
+const newCardLangEl = document.getElementById('newCardLang');
+newCardLangEl.addEventListener('change', e => applyLanguageSwitch(e.target.value));
+newCardLangEl.addEventListener('input', e => applyLanguageSwitch(e.target.value));
 
 /* Journal */
 document.getElementById('jDate').value = todayISO();
@@ -2772,10 +2852,27 @@ document.getElementById('importBtn').addEventListener('click', () => {
       if (mode === 'replace') {
         db = { ...base, ...payload };
       } else {
+        if (Array.isArray(payload.languages)) {
+          const knownCodes = new Set((db.languages || []).map(l => l.code));
+          payload.languages.forEach(l => {
+            if (l && l.code && !knownCodes.has(l.code)) {
+              db.languages.push(l);
+              knownCodes.add(l.code);
+            }
+          });
+        }
         ['journal', 'cards', 'tasks', 'goals', 'habits', 'studySessions'].forEach(k => {
           if (Array.isArray(payload[k])) {
             const ids = new Set((db[k] || []).map(x => x.id));
-            payload[k].forEach(item => { if (item && (!item.id || !ids.has(item.id))) db[k].push(item); });
+            payload[k].forEach(item => {
+              if (!item || (item.id && ids.has(item.id))) return;
+              if (k === 'cards') {
+                const sanitized = sanitizeStoredCard(item, db.languages);
+                if (sanitized) db.cards.push(sanitized);
+              } else {
+                db[k].push(item);
+              }
+            });
           }
         });
         ['focusByDate', 'habitLogs', 'weeklyReviews'].forEach(objKey => {
